@@ -4,6 +4,36 @@ MAX_ITERATIONS=20
 PROMPT="implement the next ticket using tk cli"
 FINISH="all tickets are closed using tk cli"
 STREAM=false
+AGENT="claude"
+
+intervene() {
+    trap - SIGQUIT
+
+    echo ""
+    echo "=== Intervention mode ==="
+    echo "You're now in an interactive $AGENT session."
+    echo "Type /exit or Ctrl+D when done to return to ralph."
+    echo ""
+
+    case $AGENT in
+        claude) claude --dangerously-skip-permissions ;;
+        amp) amp --dangerously-allow-all ;;
+        opencode) opencode ;;
+    esac
+
+    echo ""
+    read -p "Resume ralph loop? [Y/n] " response
+    if [[ "$response" =~ ^[Nn] ]]; then
+        echo "Exiting ralph."
+        exit 0
+    fi
+
+    trap intervene SIGQUIT
+    echo "Resuming..."
+    echo ""
+}
+
+trap intervene SIGQUIT
 
 while [[ $# -gt 0 ]]; do
     case $1 in
@@ -11,29 +41,56 @@ while [[ $# -gt 0 ]]; do
         --finish) FINISH="$2"; shift 2 ;;
         --max-iterations) MAX_ITERATIONS="$2"; shift 2 ;;
         --stream) STREAM=true; shift ;;
+        --agent) AGENT="$2"; shift 2 ;;
         *) echo "Unknown option: $1"; exit 1 ;;
     esac
 done
 
-PROMPT="$PROMPT - work autonomously without asking questions until finished"
-CLAUDE="claude --dangerously-skip-permissions"
+case $AGENT in
+    claude|amp|opencode) ;;
+    *) echo "Unknown agent: $AGENT (use: claude, amp, opencode)"; exit 1 ;;
+esac
 
-echo "Starting claude loop..."
+run_agent() {
+    local prompt="$1"
+    local print_only="$2"
+
+    case $AGENT in
+        claude)
+            if [ "$print_only" = true ] || [ "$STREAM" = false ]; then
+                claude --dangerously-skip-permissions --print "$prompt"
+            else
+                claude --dangerously-skip-permissions "$prompt"
+            fi
+            ;;
+        amp)
+            if [ "$print_only" = true ] || [ "$STREAM" = false ]; then
+                amp -x "$prompt" --dangerously-allow-all
+            else
+                amp "$prompt" --dangerously-allow-all
+            fi
+            ;;
+        opencode)
+            opencode run "$prompt"
+            ;;
+    esac
+}
+
+PROMPT="$PROMPT - work autonomously without asking questions until finished"
+
+echo "Starting $AGENT loop..."
 echo "Max iterations: $MAX_ITERATIONS"
 echo "Prompt: $PROMPT"
 echo "Finish condition: $FINISH"
+echo "Press Ctrl+\\ to intervene at any time"
 echo ""
 
 for ((i=1; i<=MAX_ITERATIONS; i++)); do
     echo "=== Iteration $i/$MAX_ITERATIONS ==="
 
-    if [ "$STREAM" = true ]; then
-        $CLAUDE "$PROMPT"
-    else
-        $CLAUDE --print "$PROMPT"
-    fi
+    run_agent "$PROMPT" false
 
-    RESULT=$($CLAUDE --print "return <status>COMPLETED</status> if $FINISH, otherwise <status>PENDING</status>")
+    RESULT=$(run_agent "return <status>COMPLETED</status> if $FINISH, otherwise <status>PENDING</status>" true)
 
     if echo "$RESULT" | grep -q "<status>COMPLETED</status>"; then
         echo ""
