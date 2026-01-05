@@ -7,18 +7,16 @@ STREAM=false
 AGENT="claude"
 
 intervene() {
-    trap - SIGQUIT
-
     echo ""
     echo "=== Intervention mode ==="
-    echo "You're now in an interactive $AGENT session."
+    echo "You're now in an interactive $AGENT session with full context."
     echo "Type /exit or Ctrl+D when done to return to ralph."
     echo ""
 
     case $AGENT in
-        claude) claude --dangerously-skip-permissions ;;
-        amp) amp --dangerously-allow-all ;;
-        opencode) opencode ;;
+        claude)   claude --dangerously-skip-permissions --continue ;;
+        amp)      amp threads continue --last --dangerously-allow-all ;;
+        opencode) opencode --continue ;;
     esac
 
     echo ""
@@ -27,8 +25,6 @@ intervene() {
         echo "Exiting ralph."
         exit 0
     fi
-
-    trap intervene SIGQUIT
     echo "Resuming..."
     echo ""
 }
@@ -65,9 +61,9 @@ run_agent() {
             ;;
         amp)
             if [ "$print_only" = true ] || [ "$STREAM" = false ]; then
-                amp -x "$prompt" --dangerously-allow-all
+                amp -x --dangerously-allow-all "$prompt"
             else
-                amp "$prompt" --dangerously-allow-all
+                amp --dangerously-allow-all "$prompt"
             fi
             ;;
         opencode)
@@ -82,7 +78,7 @@ echo "Starting $AGENT loop..."
 echo "Max iterations: $MAX_ITERATIONS"
 echo "Prompt: $PROMPT"
 echo "Finish condition: $FINISH"
-echo "Press Ctrl+\\ to intervene at any time"
+echo "Press Ctrl+\\ to intervene"
 echo ""
 
 for ((i=1; i<=MAX_ITERATIONS; i++)); do
@@ -97,7 +93,6 @@ for ((i=1; i<=MAX_ITERATIONS; i++)); do
         echo "=== Finish condition satisfied at iteration $i ==="
         exit 0
     fi
-
     echo ""
 done
 
