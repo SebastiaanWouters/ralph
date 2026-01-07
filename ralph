@@ -1,69 +1,145 @@
-#!/bin/bash
+#!/usr/bin/env bash
+set -euo pipefail
 
 MAX_ITERATIONS=20
 PROMPT="implement the next ticket using tk cli"
 FINISH="all tickets are closed using tk cli"
 STREAM=false
 AGENT="claude"
+LOG_FILE=""
 
-intervene() {
-    echo ""
-    echo "=== Intervention mode ==="
-    echo "You're now in an interactive $AGENT session with full context."
-    echo "Type /exit or Ctrl+D when done to return to ralph."
-    echo ""
+usage() {
+    cat <<EOF
+ralph - Agentic loop runner for autonomous ticket completion
 
-    case $AGENT in
-        claude)   claude --dangerously-skip-permissions --continue ;;
-        amp)      amp threads continue --last --dangerously-allow-all ;;
-        opencode) opencode --continue ;;
-    esac
+USAGE:
+    ralph [OPTIONS]
 
-    echo ""
-    read -p "Resume ralph loop? [Y/n] " response
-    if [[ "$response" =~ ^[Nn] ]]; then
-        echo "Exiting ralph."
-        exit 0
-    fi
-    echo "Resuming..."
-    echo ""
+OPTIONS:
+    --prompt <text>         Prompt to run each iteration (default: "$PROMPT")
+    --finish <text>         Condition to check for completion (default: "$FINISH")
+    --max-iterations <n>    Maximum iterations before stopping (default: $MAX_ITERATIONS)
+    --stream                Enable streaming output from agent
+    --agent <name>          Agent to use: claude, amp, opencode (default: $AGENT)
+    --log <file>            Log all output to file (in addition to stdout)
+    --help                  Show this help message
+
+EXAMPLES:
+    ralph
+    ralph --agent amp --max-iterations 10
+    ralph --prompt "fix the next bug" --finish "no more bugs"
+    ralph --log session.log --stream
+
+EOF
+    exit 0
 }
 
-trap intervene SIGQUIT
+log() {
+    local ts
+    ts=$(date '+%Y-%m-%d %H:%M:%S')
+    if [[ -n "$LOG_FILE" ]]; then
+        printf '[%s] %s\n' "$ts" "$*" | tee -a "$LOG_FILE"
+    else
+        printf '[%s] %s\n' "$ts" "$*"
+    fi
+}
+
+err() {
+    echo "Error: $*" >&2
+    exit 1
+}
+
+ensure_arg() {
+    local opt="$1" val="${2:-}"
+    if [[ -z "$val" || "$val" == -* ]]; then
+        err "$opt requires a value"
+    fi
+}
+
+cleanup() {
+    log "Received termination signal, aborting"
+    exit 130
+}
+trap cleanup INT TERM
 
 while [[ $# -gt 0 ]]; do
-    case $1 in
-        --prompt) PROMPT="$2"; shift 2 ;;
-        --finish) FINISH="$2"; shift 2 ;;
-        --max-iterations) MAX_ITERATIONS="$2"; shift 2 ;;
-        --stream) STREAM=true; shift ;;
-        --agent) AGENT="$2"; shift 2 ;;
-        *) echo "Unknown option: $1"; exit 1 ;;
+    case "$1" in
+        --prompt)
+            ensure_arg "$1" "${2:-}"
+            PROMPT="$2"; shift 2 ;;
+        --finish)
+            ensure_arg "$1" "${2:-}"
+            FINISH="$2"; shift 2 ;;
+        --max-iterations)
+            ensure_arg "$1" "${2:-}"
+            MAX_ITERATIONS="$2"; shift 2 ;;
+        --stream)
+            STREAM=true; shift ;;
+        --agent)
+            ensure_arg "$1" "${2:-}"
+            AGENT="$2"; shift 2 ;;
+        --log)
+            ensure_arg "$1" "${2:-}"
+            LOG_FILE="$2"; shift 2 ;;
+        --help)
+            usage ;;
+        --)
+            shift; break ;;
+        -*)
+            err "Unknown option: $1" ;;
+        *)
+            break ;;
     esac
 done
 
-case $AGENT in
+# Validate MAX_ITERATIONS
+if ! [[ "$MAX_ITERATIONS" =~ ^[0-9]+$ ]] || (( MAX_ITERATIONS <= 0 )); then
+    err "--max-iterations must be a positive integer"
+fi
+
+# Validate agent
+case "$AGENT" in
     claude|amp|opencode) ;;
-    *) echo "Unknown agent: $AGENT (use: claude, amp, opencode)"; exit 1 ;;
+    *) err "Unknown agent: $AGENT (use: claude, amp, opencode)" ;;
 esac
+
+# Check agent binary exists
+if ! command -v "$AGENT" >/dev/null 2>&1; then
+    err "Agent command '$AGENT' not found in PATH"
+fi
+
+# Validate log file is writable
+if [[ -n "$LOG_FILE" ]]; then
+    if ! touch "$LOG_FILE" 2>/dev/null; then
+        err "Cannot write to log file '$LOG_FILE'"
+    fi
+fi
+
+# Validate prompts
+if [[ -z "$PROMPT" ]]; then
+    err "Prompt cannot be empty"
+fi
+if [[ -z "$FINISH" ]]; then
+    err "Finish condition cannot be empty"
+fi
 
 run_agent() {
     local prompt="$1"
-    local print_only="$2"
+    local print_only="${2:-false}"
 
-    case $AGENT in
+    case "$AGENT" in
         claude)
-            if [ "$print_only" = true ] || [ "$STREAM" = false ]; then
+            if [[ "$print_only" == "true" || "$STREAM" == "false" ]]; then
                 claude --dangerously-skip-permissions --print "$prompt"
             else
                 claude --dangerously-skip-permissions "$prompt"
             fi
             ;;
         amp)
-            if [ "$print_only" = true ] || [ "$STREAM" = false ]; then
-                amp -x --dangerously-allow-all "$prompt"
+            if [[ "$print_only" == "true" || "$STREAM" == "false" ]]; then
+                printf '%s' "$prompt" | amp --execute --dangerously-allow-all
             else
-                amp --dangerously-allow-all "$prompt"
+                printf '%s' "$prompt" | amp --dangerously-allow-all
             fi
             ;;
         opencode)
@@ -72,28 +148,43 @@ run_agent() {
     esac
 }
 
-PROMPT="$PROMPT - work autonomously without asking questions until finished"
+FULL_PROMPT="$PROMPT - work autonomously without asking questions until finished"
 
-echo "Starting $AGENT loop..."
-echo "Max iterations: $MAX_ITERATIONS"
-echo "Prompt: $PROMPT"
-echo "Finish condition: $FINISH"
-echo "Press Ctrl+\\ to intervene"
-echo ""
+log "Starting $AGENT loop"
+log "Max iterations: $MAX_ITERATIONS"
+log "Prompt: $FULL_PROMPT"
+log "Finish condition: $FINISH"
 
 for ((i=1; i<=MAX_ITERATIONS; i++)); do
-    echo "=== Iteration $i/$MAX_ITERATIONS ==="
+    log "=== Iteration $i/$MAX_ITERATIONS ==="
 
-    run_agent "$PROMPT" false
+    if [[ -n "$LOG_FILE" ]]; then
+        if ! run_agent "$FULL_PROMPT" false 2>&1 | tee -a "$LOG_FILE"; then
+            log "Agent run failed at iteration $i"
+            exit 1
+        fi
+    else
+        if ! run_agent "$FULL_PROMPT" false; then
+            log "Agent run failed at iteration $i"
+            exit 1
+        fi
+    fi
 
-    RESULT=$(run_agent "return <status>COMPLETED</status> if $FINISH, otherwise <status>PENDING</status>" true)
+    if ! RESULT=$(run_agent "return <status>COMPLETED</status> if $FINISH, otherwise <status>PENDING</status>" true 2>&1); then
+        log "Status check failed at iteration $i"
+        exit 1
+    fi
 
-    if echo "$RESULT" | grep -q "<status>COMPLETED</status>"; then
-        echo ""
-        echo "=== Finish condition satisfied at iteration $i ==="
+    if [[ -z "$RESULT" ]]; then
+        log "Empty status response at iteration $i"
+        exit 1
+    fi
+
+    if printf '%s\n' "$RESULT" | grep -qE '<status>[[:space:]]*COMPLETED[[:space:]]*</status>'; then
+        log "=== Finish condition satisfied at iteration $i ==="
         exit 0
     fi
-    echo ""
 done
 
-echo "=== Max iterations ($MAX_ITERATIONS) reached ==="
+log "=== Max iterations ($MAX_ITERATIONS) reached ==="
+exit 2
